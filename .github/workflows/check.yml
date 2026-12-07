@@ -1,0 +1,69 @@
+# V-LAB · the outside check (block 15, D2; design K3 (a), ruling H1 of 7-12: in this public repository, every 15 minutes).
+# It holds no secret: both addresses are public and come from repository variables (Settings › Secrets and variables › Actions ›
+# Variables): APP_URL (the app, without a trailing slash) and HEALTH_URL (the health function's address).
+#   1. The app: <APP_URL>/ answers and names an index-*.js, and that file answers 200 as JavaScript.
+#   2. The health function answers 200 {"ok": true}: the database answers, the watchdog ran within 30 minutes, no event waits.
+# A failed check fails the run, and GitHub mails the run's failure. Once a month the run writes the month into STATUS and commits
+# it, so GitHub does not switch the schedule off after 60 days without activity in the repository.
+# Limit: when GitHub Actions itself is down, nothing here runs.
+name: Check app and health
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      APP_URL: ${{ vars.APP_URL }}
+      HEALTH_URL: ${{ vars.HEALTH_URL }}
+    steps:
+      - name: The app answers and names a bundle that loads as JavaScript
+        run: |
+          set -euo pipefail
+          test -n "$APP_URL" || { echo "::error::The repository variable APP_URL is not set"; exit 1; }
+          html=$(curl -fsS --max-time 20 "$APP_URL/")
+          bundle=$(printf '%s' "$html" | grep -oE '/assets/index-[A-Za-z0-9_.-]+\.js' | head -n 1 || true)
+          test -n "$bundle" || { echo "::error::$APP_URL/ names no index-*.js"; exit 1; }
+          type=$(curl -fsS --max-time 20 -o /dev/null -w '%{content_type}' "$APP_URL$bundle")
+          case "$type" in
+            *javascript*) echo "app ok: $bundle ($type)" ;;
+            *) echo "::error::$bundle answered as $type, not JavaScript"; exit 1 ;;
+          esac
+
+      - name: The health function answers ok
+        run: |
+          set -euo pipefail
+          test -n "$HEALTH_URL" || { echo "::error::The repository variable HEALTH_URL is not set"; exit 1; }
+          out=$(curl -sS --max-time 20 -w '\n%{http_code}' "$HEALTH_URL" || true)
+          status=$(printf '%s' "$out" | tail -n 1)
+          body=$(printf '%s' "$out" | sed '$d')
+          echo "health: $status $body"
+          test "$status" = "200" || { echo "::error::health answered $status: $body"; exit 1; }
+
+      - name: Check out (for the monthly STATUS)
+        if: always()
+        uses: actions/checkout@v7
+      - name: Write the month into STATUS when it changed
+        if: always()
+        run: |
+          set -euo pipefail
+          month=$(date -u +%Y-%m)
+          if [ "$(cat STATUS 2>/dev/null || true)" != "$month" ]; then
+            printf '%s\n' "$month" > STATUS
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add STATUS
+            git commit -m "Keep the schedule alive: $month"
+            git push
+          fi
