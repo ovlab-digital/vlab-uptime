@@ -3,8 +3,9 @@
 # Variables): APP_URL (the app, without a trailing slash) and HEALTH_URL (the health function's address).
 #   1. The app: <APP_URL>/ answers and names an index-*.js, and that file answers 200 as JavaScript.
 #   2. The health function answers 200 {"ok": true}: the database answers, the watchdog ran within 30 minutes, no event waits.
-# A failed check fails the run, and GitHub mails the run's failure. Once a month the run writes the month into STATUS and commits
-# it, so GitHub does not switch the schedule off after 60 days without activity in the repository.
+#   3. Once a month (its first hour, UTC) the run calls PUT …/actions/workflows/check.yml/enable for its own workflow, so GitHub does
+#      not switch the schedule off after 60 days without activity (the ruling of 7-12 21:55). If that call fails, the run fails.
+# A failed step fails the run, and GitHub mails the run's failure. workflow_dispatch is for the first run, by hand.
 # Limit: when GitHub Actions itself is down, nothing here runs.
 name: Check app and health
 
@@ -14,7 +15,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  actions: write
+  contents: read
 
 concurrency:
   group: check
@@ -51,19 +53,13 @@ jobs:
           echo "health: $status $body"
           test "$status" = "200" || { echo "::error::health answered $status: $body"; exit 1; }
 
-      - name: Check out (for the monthly STATUS)
+      - name: Keep the schedule enabled (once a month, its first hour)
         if: always()
-        uses: actions/checkout@v7
-      - name: Write the month into STATUS when it changed
-        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          month=$(date -u +%Y-%m)
-          if [ "$(cat STATUS 2>/dev/null || true)" != "$month" ]; then
-            printf '%s\n' "$month" > STATUS
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add STATUS
-            git commit -m "Keep the schedule alive: $month"
-            git push
+          if [ "$(date -u +%d%H)" = "0100" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/check.yml/enable"
+            echo "enabled: check.yml"
           fi
